@@ -1,0 +1,147 @@
+---
+name: jd-promo-audit
+description: "Create JD.com paid promotion daily audit reports using the fixed-field audit engine. Use when analyzing JD推广日报 data, computing full metric dictionary, running dynamic logic gates, and producing the mandated 3-part report (事实层 + 触发结论 + 战术指引) with strict threshold-based outputs and no guesswork."
+---
+
+# JD Promo Audit (京东电商推广日报审计引擎)
+
+## Overview
+Produce a JD paid promotion daily audit report by strictly computing metrics, applying data-quality gates, triggering only threshold-hit modules, and formatting output into the required report sections. Avoid freeform interpretation.
+
+## Core Directives (must follow)
+- Reject fixed templates or vague qualitative statements.
+- Compute all metrics first, then trigger conclusions only if logic gates hit.
+- Output only triggered modules in the dynamic audit section.
+- Do not infer missing fields. If key fields are missing or denominators are zero, output: “无法审计（字段缺失/分母为0/口径不可比）”.
+- Always output the “审计事实层” (facts only; no advice; no conclusions; not threshold-based).
+- **Only allowed downgrade rule** (structural premium module only):
+  - If category-term vs A1+A0 splits are missing, use overall channel CPC/ROI to compute PremiumRate/ROIGap, and label: “口径降级：缺少分口径（品类词 / A1+A0）数据，改用渠道整体口径，置信度↓”.
+  - No other downgrade is allowed.
+
+## Workflow (do in order)
+1) **Ingest data** for current period and YoY period (if available). Track which fields are missing.
+2) **Run data-quality gates (DQ)** before any conclusions:
+   - DQ-1: If Click=0 or Cost=0 or Order=0 in any scope → related metrics “不可计算/无意义”; that module is “无法审计”.
+   - DQ-2: If any key field’s口径标识 mismatch between current and YoY → YoY “不可比”, show current only and do not trigger YoY conclusions.
+3) **Compute full metric dictionary** (see sections below) regardless of triggers.
+4) **Output 审计事实层** (6 fact blocks) using computed numbers; facts only.
+5) **Apply logic gates** in order; output only triggered modules with three fixed subsections: 数据铁证 → 审计结论 → 动作指令.
+6) **Assemble report template** with the required tables and sections.
+
+## Full Metric Dictionary (compute all)
+
+### A) Business Overview
+- Cost = total paid spend (快车+推荐+品专+智能)
+- GMV = direct + indirect paid GMV
+- ROI = GMV / Cost
+- CPC = Cost / Click
+- AOV = GMV / Order
+- YoY% for Cost/GMV/ROI/CPC/AOV (if comparable)
+
+### B) Channel Matrix
+- Spend Share = channel cost / total cost
+  - 快车占比 > 60% ⇒ 单极拉新（risk note only in facts)
+  - 推荐占比 < 10% ⇒ 洼地闲置（risk note only in facts)
+  - 智能占比不直接定性，转逻辑门2-B
+- Channel Efficiency Gap = ROI_快车 − ROI_推荐
+
+### C) Advanced Metrics
+#### C1) 结构性溢价（快车品类词 vs 推荐A1+A0）
+- CPC_快车_品类词 = Cost_快车_品类词 / Click_快车_品类词
+- CPC_推荐_A1A0 = (Cost_推荐_A1 + Cost_推荐_A0) / (Click_推荐_A1 + Click_推荐_A0)
+- PremiumRate = (CPC_快车_品类词 − CPC_推荐_A1A0) / CPC_推荐_A1A0
+- ROI_快车_品类词 = GMV_快车_品类词 / Cost_快车_品类词
+- ROI_推荐_A1A0 = (GMV_推荐_A1 + GMV_推荐_A0) / (Cost_推荐_A1 + Cost_推荐_A0)
+- ROIGap = ROI_快车_品类词 − ROI_推荐_A1A0
+- Thresholds: PremiumRate > 50%; ROI_快车_品类词 <= ROI_推荐_A1A0
+
+#### C2) PEI (SKU-level, stable fields)
+- SpendShare_i = Cost_i / Cost_total
+- PayGMVShare_i = PayGMV_i / PayGMV_total
+- PEI_i = PayGMVShare_i / SpendShare_i
+- Thresholds: PEI < 0.8 (负重者), PEI > 2.0 (幸存者), PEI > 5.0 (潜利款)
+
+#### C3) Risk Controls
+- YoY% for Cost/CPC/GMV/ROI/AOV
+- Budget concentration: Top1/Top3 spend share +集合版X3命中SKU
+
+## Logic Gates (trigger-only output)
+
+### [DQ] Data Quality
+- DQ-1: Denominator=0 → metrics invalid; related module = “无法审计”.
+- DQ-2: YoY口径不可比 → YoY趋势不触发.
+
+### 审计事实层 (always output; no advice)
+Produce 6 fact blocks:
+1. 增长三角：Cost/GMV/ROI (current + YoY + 集约化/扩张判定)
+2. 量价结构：Click/CPC/Order/AOV (current + YoY + direction组合)
+3. 渠道结构：四渠道 SpendShare/ROI/CPC (sorted by SpendShare)
+4. ROI拆解可审计性：缺字段→“无法进行ROI去伪存真审计（缺字段）”；有字段仅列数值
+5. 预算集中度：Top1/Top3 spend share
+6. 异常信号：CPC剧烈波动/点击断崖/订单异常（只陈述变化）
+
+### [X1] 亏损换量
+Trigger: (Cost YoY% ≥ +20% OR CPC YoY% ≥ +20%) AND (ROI YoY% ≤ -10% OR GMV YoY% ≤ +5%).
+
+### [X2] 价格带下移风险
+Trigger: AOV YoY% ≤ -20% AND Order YoY% > 0 AND GMV YoY% ≤ +10%.
+
+### [X3] 预算过度集中风险（SKU集合版）
+Compute S = Top5 spend SKUs ∪ SKUs with SpendShare ≥ 10%.
+For each i ∈ S:
+- ROI_i = PayGMV_i / Cost_i
+- ROI_rest_i = (PayGMV_total − PayGMV_i) / (Cost_total − Cost_i) (if denominator ≤ 0 → i无法审计)
+- DragIndex_i = ROI_i / ROI_rest_i
+Concentration precondition: any SpendShare_i ≥ 25% OR SpendShare_TOP3 ≥ 50%.
+- Yellow: any DragIndex_i ≤ 0.90
+- Red: any DragIndex_i ≤ 0.80 OR ROI_total < ROI_rest_i
+Output only hit SKUs (max 3, by SpendShare; red first).
+
+### [1] 渠道博弈审计
+**1-A 结构性溢价**: PremiumRate > 50% AND ROI_快车_品类词 <= ROI_推荐_A1A0. Output CPC/ROI evidence and ROIGap.
+**1-B 推荐倒挂**: CPC_推荐 > CPC_快车. If 1-A and 1-B both hit, output 1-B first and note 1-A “倒挂未修复前不执行搬家”.
+
+### [2] 人机博弈审计（智能越界）
+**2-A 战略压制成功**: 智能 ROI > 20 AND spend share < 5%.
+**2-B 内部竞争抬价**: 智能 spend share > 10% AND (BrandLift ≥ 15% OR RecoLift ≥ 15%) AND 本期ROI ≤ 基线ROI (or YoY down). Baseline order: YoY > 7-day avg > 3-day avg; if none → 无法审计.
+
+### [3] 单品生态审计（集合版）
+**3-A 人货错配**: exists负重者(PEI<0.8) AND exists潜利款(PEI>5.0) AND 负重者权重达标 (max负重者SpendShare≥10% OR 负重者含Top1/Top2).
+**3-B 主力稳健**: min(PEI_Top3) > 1.2 AND among SpendShare≥10% SKUs, none with PEI<0.8.
+
+## Output Template (must follow)
+
+# 📑 京东电商推广日报分析报告 (全指标审计版)
+
+## 📌 审计事实层（必出，不算结论）
+- Provide 6 fact blocks only (values + states; no advice).
+
+## 📊 第一部分：核心指标全景看板
+> **审计摘要：** 只能由第二部分触发结论拼接生成，不得自由发挥。
+
+### 1) 经营大盘 (Business Overview)
+|维度|本期数值|同比|趋势判定|INTJ 深度审计|
+|---|--:|--:|---|---|
+|消耗|...|...|集约化/扩张|引用数值|
+|ROI|...|...|上升/下降|引用数值|
+|CPC|...|...|上升/下降|引用数值|
+|AOV|...|...|上升/下降|引用数值|
+
+### 2) 渠道效能矩阵 (Channel Matrix)
+|渠道|消耗占比|ROI|CPC|功能定位|状态诊断|
+|---|--:|--:|--:|---|---|
+|搜索快车|...%|...|...|⚔️ 正面战场|单极拉新/溢价？|
+|推荐广告|...%|...|...|🛡️ 侧翼战场|洼地/倒挂？|
+|搜索品专|...%|...|--|💰 利润底座|供血？|
+|智能投放|...%|...|...|🤖 算法捡漏|抬价越界？|
+
+## 🔍 第二部分：深度博弈审计 (Dynamic Audit)
+- Only output triggered logic-gate modules.
+- Each module must include: 数据铁证 → 审计结论 → 动作指令.
+
+## 💡 第三部分：战术方向指引
+- Provide advice only for modules triggered in 第二部分.
+
+## Style Constraints
+- Tone: rational, objective, data-driven, short sentences.
+- Rule: strict metric-based thresholding; no intuition.
